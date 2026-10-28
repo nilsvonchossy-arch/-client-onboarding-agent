@@ -84,6 +84,7 @@ test('complete onboarding: portal uploads, owner review, kickoff and restart per
   assert.equal(calendar.status,200);assert.ok(calendar.data.includes('BEGIN:VCALENDAR'));
   const completed=await f.request('/api/clients/'+client.id+'/status',{method:'POST',data:{status:'completed'}});
   assert.equal(completed.data.phase,'Abgeschlossen');
+  assert.equal((await f.request('/api/agent/run',{method:'POST',data:{}})).data.created,0);
   assert.equal((await f.request(portal+'/note',{method:'POST',auth:false,data:{note:'late'}})).status,409);
   await f.restart();
   assert.equal((await f.request('/api/clients/'+client.id)).data.progress,100);
@@ -146,4 +147,21 @@ test('invalid JSON and oversized payloads produce useful failures',async t=>{
   const f=await fixture(t);await f.login();
   assert.equal((await f.request('/api/clients',{method:'POST',data:sample({email:'bad'})})).status,400);
   assert.equal((await f.request('/api/clients',{method:'POST',data:sample({notes:'x'.repeat(4001)})})).status,400);
+});
+
+test('stale reminder cannot be sent and an agent run refreshes its requirements',async t=>{
+  let calls=0;
+  const f=await fixture(t,{mailKey:'mock-only',mailFrom:'test@example.com',fetch:async()=>{calls++;return {ok:true,json:async()=>({id:'mock'})};}});
+  await f.login();
+  const client=(await f.request('/api/clients',{method:'POST',data:sample()})).data;
+  await f.request('/api/agent/run',{method:'POST',data:{}});
+  const before=(await f.request('/api/clients/'+client.id)).data.messages.find(m=>m.kind==='reminder');
+  await f.request('/api/portal/'+client.portalToken+'/confirm',{method:'POST',auth:false,data:{taskId:client.tasks[2].id}});
+  assert.equal((await f.request('/api/messages/'+before.id+'/send',{method:'POST',data:{}})).status,409);
+  assert.equal(calls,0);
+  assert.equal((await f.request('/api/agent/run',{method:'POST',data:{}})).data.created,1);
+  const after=(await f.request('/api/clients/'+client.id)).data.messages.find(m=>m.id===before.id);
+  assert.ok(!after.body.includes(client.tasks[2].title));
+  assert.equal((await f.request('/api/messages/'+after.id+'/send',{method:'POST',data:{}})).status,200);
+  assert.equal(calls,1);
 });

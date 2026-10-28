@@ -55,10 +55,10 @@ export function createApplication(options={}) {
       messages:sql('SELECT * FROM messages WHERE clientId=? ORDER BY createdAt DESC',id),
       activities:sql('SELECT * FROM activities WHERE clientId=? ORDER BY createdAt DESC LIMIT 40',id)};
   };
-  function draft(client,kind,subject,body,key) {
+  function draft(client,kind,subject,body,key,snapshot='') {
     const id=randomUUID();
-    const result=exec('INSERT OR IGNORE INTO messages (id,clientId,kind,subject,body,createdAt,dedupeKey) VALUES (?,?,?,?,?,?,?)',
-      id,client.id,kind,subject,body,now(),key);
+    const result=exec('INSERT OR IGNORE INTO messages (id,clientId,kind,subject,body,createdAt,dedupeKey,taskSnapshot) VALUES (?,?,?,?,?,?,?,?)',
+      id,client.id,kind,subject,body,now(),key,snapshot);
     return Number(result.changes);
   }
   function insertClient(input,plan,isDemo=false) {
@@ -77,13 +77,25 @@ export function createApplication(options={}) {
     let created=0;
     transaction(db,()=>{
       for(const client of sql("SELECT * FROM clients WHERE status='active'")) {
+        const tasks=tasksFor(client.id),missing=tasks.filter(t=>t.status==='missing');
+        const pending=one("SELECT * FROM messages WHERE clientId=? AND kind='reminder' AND state IN ('draft','sending','uncertain')",client.id);
+        if(!missing.length) {
+          if(pending?.state==='draft') exec("UPDATE messages SET state='obsolete',error='Keine offenen Anforderungen mehr.' WHERE id=?",pending.id);
+          continue;
+        }
         if(client.dueDate>now().slice(0,10)) continue;
-        const tasks=tasksFor(client.id);
-        if(!tasks.some(t=>t.status==='missing')) continue;
-        if(one("SELECT id FROM messages WHERE clientId=? AND kind='reminder' AND state IN ('draft','sending','uncertain')",client.id)) continue;
+        const snapshot=missing.map(t=>t.id).sort().join(',');
+        if(pending) {
+          if(pending.state==='draft' && pending.taskSnapshot!==snapshot) {
+            exec("UPDATE messages SET body=?,taskSnapshot=? WHERE id=?",reminderBody(client,tasks,config.agency),snapshot,pending.id);
+            activity(client.id,'Agent hat den Erinnerungsentwurf an die offenen Anforderungen angepasst.');
+            created++;
+          }
+          continue;
+        }
         const last=one("SELECT sentAt FROM messages WHERE clientId=? AND kind='reminder' AND state='sent' ORDER BY sentAt DESC LIMIT 1",client.id);
         if(last && Date.now()-Date.parse(last.sentAt)<3*86400000) continue;
-        const count=draft(client,'reminder','Noch offene Unterlagen · '+client.project,reminderBody(client,tasks,config.agency),client.id+':reminder:'+now().slice(0,10));
+        const count=draft(client,'reminder','Noch offene Unterlagen · '+client.project,reminderBody(client,tasks,config.agency),client.id+':reminder:'+now().slice(0,10),snapshot);
         created+=count;
         if(count) activity(client.id,'Agent hat eine Erinnerung zur Prüfung vorbereitet.');
       }
@@ -320,6 +332,12 @@ export function createApplication(options={}) {
           if(method==='POST' && messageMatch[2]==='send') {
             const client=clientFor(message.clientId);
             if(message.state==='sent') return json(res,200,{ok:true,alreadySent:true});
+            if(client.status==='completed') throw new HttpError(409,'Dieses Onboarding ist abgeschlossen. Es werden keine weiteren Nachrichten versandt.');
+            if(message.kind==='reminder') {
+              const missing=tasksFor(client.id).filter(t=>t.status==='missing');
+              if(!missing.length || missing.map(t=>t.id).sort().join(',')!==message.taskSnapshot)
+                throw new HttpError(409,'Die Anforderungen haben sich geändert. Bitte den Agentenlauf erneut starten und den aktualisierten Entwurf prüfen.');
+            }
             if(!config.mailKey||!config.mailFrom) throw new HttpError(409,'E-Mail-Versand ist noch nicht eingerichtet.');
             if(client.isDemo) throw new HttpError(400,'Beispielnachrichten werden nicht versendet.');
             const claimed=exec("UPDATE messages SET state='sending' WHERE id=? AND state='draft'",message.id);
