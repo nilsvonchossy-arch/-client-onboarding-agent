@@ -101,7 +101,7 @@ export function createApplication(options={}) {
     await writeFile(path,file.buffer,{mode:0o600,flag:'wx'});
     try {
       transaction(db,()=>{
-        exec('INSERT INTO documents VALUES (?,?,?,?,?,?,?,?)',file.id,client.id,task.id,file.name,file.mime,file.size,now());
+        exec('INSERT INTO documents VALUES (?,?,?,?,?,?,?)',file.id,client.id,task.id,file.name,file.mime,file.size,now());
         exec("UPDATE tasks SET status='uploaded' WHERE id=?",task.id);
         activity(client.id,'Datei hochgeladen: '+file.name);
       });
@@ -183,8 +183,9 @@ export function createApplication(options={}) {
         if(!action && method==='GET') return json(res,200,portalData(client));
         if(action.startsWith('documents/') && method==='GET') return await download(res,action.split('/')[1],client.id);
         if(action==='calendar' && method==='GET') {
+          const calendar=calendarEvent(client,config.agency);
           res.writeHead(200,{'Content-Type':'text/calendar; charset=utf-8','Content-Disposition':'attachment; filename=kickoff.ics','Cache-Control':'no-store'});
-          return res.end(calendarEvent(client,config.agency));
+          return res.end(calendar);
         }
         if(client.status==='completed') throw new HttpError(409,'Dieses Onboarding ist abgeschlossen.');
         if(action==='upload' && method==='POST') {
