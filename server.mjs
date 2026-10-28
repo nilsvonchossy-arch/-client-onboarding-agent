@@ -113,6 +113,7 @@ export function createApplication(options={}) {
     await writeFile(path,file.buffer,{mode:0o600,flag:'wx'});
     try {
       transaction(db,()=>{
+        if(clientFor(client.id).status==='completed') throw new HttpError(409,'Dieses Onboarding wurde inzwischen abgeschlossen.');
         exec('INSERT INTO documents VALUES (?,?,?,?,?,?,?)',file.id,client.id,task.id,file.name,file.mime,file.size,now());
         exec("UPDATE tasks SET status='uploaded' WHERE id=?",task.id);
         activity(client.id,'Datei hochgeladen: '+file.name);
