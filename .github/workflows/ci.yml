@@ -1,0 +1,28 @@
+name: Application checks
+on:
+  push:
+    branches: [main, codex/onboarding-mvp]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm run check
+      - run: npm test
+      - name: Start server and check real HTTP response
+        run: |
+          ADMIN_PASSWORD='ci-only-not-a-production-password' node server.mjs > /tmp/onboard.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:3000/api/health; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:3000/ | grep 'Onboard'
